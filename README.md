@@ -7,7 +7,7 @@ The OCI external provider allows [garm](https://github.com/cloudbase/garm) to cr
 Clone the repo:
 
 ```bash
-git clone https://github.com/cloudbase/garm-provider-oci
+git clone https://github.com/Square-KR/garm-provider-oci
 ```
 
 Build the binary:
@@ -72,6 +72,52 @@ garm-cli pool create \
 
 Always find a recent image to use. For example, to see available Windows Server 2022 VM Images, you can access [windows-server-2022-vm](https://docs.oracle.com/en-us/iaas/images/windows-server-2022-vm/).
 
+## Run a pool on preemptible capacity
+
+Add `"preemptible": true` to the pool's extra specs. For example, pass this flag to `garm-cli pool create` with a compatible Linux image and shape.
+
+```bash
+--extra-specs '{"preemptible":true,"ocpus":2,"memory_in_gbs":12,"boot_volume_size":50}'
+```
+
+Use a boot volume at least as large as the source image. If you omit `preemptible` or set it to `false`, the provider requests on-demand capacity.
+
+OCI can reclaim a [preemptible instance](https://docs.oracle.com/en-us/iaas/Content/Compute/Concepts/preemptible.htm) during a job. On reclamation, OCI terminates the VM and deletes its boot volume. Use this pool for jobs you can rerun. By default, a failed preemptible launch returns an error to GARM without trying on-demand capacity.
+
+### Try a second shape when a host is unavailable
+
+For an `amd64` pool with primary flavor `VM.Standard.E5.Flex`, set these pool parameters. Choose an image and CPU, memory and disk settings that work on both shapes.
+
+```json
+{
+    "preemptible": true,
+    "fallback_shape": "VM.Standard.E4.Flex",
+    "ocpus": 2,
+    "memory_in_gbs": 12,
+    "boot_volume_size": 50
+}
+```
+
+The provider tries E5 preemptible first, then E4 preemptible. Only an OCI HTTP 500 `InternalError` with the message `Out of host capacity` (with or without a final period) advances the sequence. Timeouts, permission errors and other failures stop it. To reverse the order, swap the pool flavor and the fallback shape. Both must be distinct AMD Standard Flex shapes from E3 through E6. ARM pools can use a single preemptible shape.
+
+Before starting the sequence, the provider lists instances in the compartment. It reuses a provisioning, starting or running VM with matching controller, pool, runner name and OS tags. An ambiguous match or a lookup error stops the launch. Allow the provider to list instances and use unique runner names. This check depends on OCI list visibility. Keep one controller responsible for each runner.
+
+### Control on-demand spending
+
+Set this switch in the provider TOML file. It applies to all pools using that file.
+
+```toml
+allow_on_demand = false
+```
+
+| Setting | Direct on-demand launch | After both preemptible shapes run out of capacity |
+| --- | --- | --- |
+| Omitted | Allowed for compatibility | Stop |
+| `false` | Blocked | Stop |
+| `true` | Allowed | Try the primary shape once at on-demand rates |
+
+The third attempt requires both `fallback_shape` and an explicit `allow_on_demand = true`. A single-shape preemptible pool never falls back to on-demand. Changes affect new provider invocations. Existing VMs keep running.
+
 ## Tweaking the provider
 
 Garm supports sending opaque json encoded configs to the IaaS providers it hooks into. This allows the providers to implement some very provider specific functionality that doesn't necessarily translate well to other providers. Features that may exists on OCI, may not exist on Azure or AWS and vice versa.
@@ -83,6 +129,15 @@ To this end, this provider supports the following extra specs schema:
     "$schema": "http://cloudbase.it/garm-provider-oci/schemas/extra_specs#",
     "type": "object",
     "properties": {
+        "fallback_shape": {
+            "type": "string",
+            "description": "Optional second preemptible AMD Standard Flex shape."
+        },
+        "preemptible": {
+            "type": "boolean",
+            "default": false,
+            "description": "Request OCI preemptible capacity and delete the boot volume on reclamation."
+        },
         "ocpus": {
             "type": "number",
             "description": "Number of OCPUs"
