@@ -144,14 +144,12 @@ private_key_path = "key"
 		name, policy, extra string
 		results             []error
 	}{
-		{"legacy direct", "", `{}`, []error{nil}},
 		{"enabled direct", enabled, `{}`, []error{nil}},
 		{"blocked implicit", disabled, `{}`, nil},
 		{"blocked explicit", disabled, `{"preemptible":false}`, nil},
 		{"single spot only", enabled, `{"preemptible":true}`, []error{full}},
 		{"first available", enabled, both, []error{nil}},
 		{"second available", disabled, both, []error{full, nil}},
-		{"default stops after spot", "", both, []error{full, full}},
 		{"disabled stops after spot", disabled, both, []error{full, full}},
 		{"third available", enabled, both, []error{full, full, nil}},
 		{"third failure stops", enabled, both, []error{full, full, full}},
@@ -210,6 +208,7 @@ func TestFallbackRecoversLostLaunchResponse(t *testing.T) {
 	cfg := &config.Config{CompartmentId: "compartment", AllowOnDemand: common.Bool(true)}
 	data := testBootstrap(`{"preemptible":true,"fallback_shape":"VM.Standard.E5.Flex"}`)
 	data.PoolID = "pool"
+	data.InstanceToken = "same-attempt"
 	runner, err := spec.GetRunnerSpecFromBootstrapParams(cfg, data, "controller")
 	require.NoError(t, err)
 	full := launchError{500, "InternalError", "Out of host capacity"}
@@ -226,12 +225,52 @@ func TestFallbackRecoversLostLaunchResponse(t *testing.T) {
 			}).Return(core.LaunchInstanceResponse{}, context.DeadlineExceeded).Once()
 			_, err := cli.CreateInstance(t.Context(), runner)
 			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.NotContains(t, fmt.Sprint(existing.FreeformTags), data.InstanceToken)
 			compute.On("ListInstances", t.Context(), mock.Anything).Return(core.ListInstancesResponse{Items: []core.Instance{existing}}, nil).Once()
 			compute.On("LaunchInstance", t.Context(), mock.Anything).Return(core.LaunchInstanceResponse{}, errors.New("duplicate launch")).Maybe()
 			recovered, err := cli.CreateInstance(t.Context(), runner)
 			require.NoError(t, err)
 			require.Equal(t, existing, recovered)
 			compute.AssertNumberOfCalls(t, "LaunchInstance", tier)
+		})
+	}
+}
+
+func TestFallbackRejectsStaleRunner(t *testing.T) {
+	for _, tc := range []struct {
+		name, firstToken, nextToken string
+		missingTag                  bool
+	}{
+		{"new token", "first-token", "next-token", false},
+		{"no token", "", "", false},
+		{"missing tag", "first-token", "first-token", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{CompartmentId: "compartment"}
+			data := testBootstrap(`{"preemptible":true,"fallback_shape":"VM.Standard.E5.Flex"}`)
+			data.InstanceToken = tc.firstToken
+			runner, err := spec.GetRunnerSpecFromBootstrapParams(cfg, data, "controller")
+			require.NoError(t, err)
+			compute := new(MockComputeClient)
+			cli := &OciCli{cfg: cfg, controllerID: "controller", computeClient: compute}
+			compute.On("ListInstances", t.Context(), mock.Anything).Return(core.ListInstancesResponse{}, nil).Once()
+			compute.On("LaunchInstance", t.Context(), mock.Anything).Return(core.LaunchInstanceResponse{}, context.DeadlineExceeded).Once()
+			_, err = cli.CreateInstance(t.Context(), runner)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			tags := compute.Calls[1].Arguments.Get(1).(core.LaunchInstanceRequest).FreeformTags
+			if tc.firstToken == "" {
+				runner.UserData = "different-user-data"
+			}
+			if tc.missingTag {
+				delete(tags, "GARM_ATTEMPT_ID")
+			}
+			runner.BootstrapParams.InstanceToken = tc.nextToken
+			existing := core.Instance{Id: common.String("ocid1.instance.old"), FreeformTags: tags, LifecycleState: core.InstanceLifecycleStateRunning}
+			compute.On("ListInstances", t.Context(), mock.Anything).Return(core.ListInstancesResponse{Items: []core.Instance{existing}}, nil).Once()
+			got, err := cli.CreateInstance(t.Context(), runner)
+			require.Error(t, err)
+			require.Nil(t, got.Id)
+			compute.AssertNumberOfCalls(t, "LaunchInstance", 1)
 		})
 	}
 }

@@ -18,12 +18,17 @@ package client
 import (
 	"context"
 
+	"github.com/cloudbase/garm-provider-oci/config"
 	"github.com/oracle/oci-go-sdk/v49/core"
 	"github.com/stretchr/testify/mock"
 )
 
 type MockComputeClient struct {
 	mock.Mock
+}
+
+func NewMockOciCli(cfg *config.Config, controllerID string, compute *MockComputeClient) *OciCli {
+	return &OciCli{cfg: cfg, controllerID: controllerID, computeClient: compute}
 }
 
 func (m *MockComputeClient) LaunchInstance(ctx context.Context, request core.LaunchInstanceRequest) (core.LaunchInstanceResponse, error) {

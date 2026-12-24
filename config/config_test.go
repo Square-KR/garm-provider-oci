@@ -18,19 +18,14 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
 func TestNewConfig(t *testing.T) {
-	// Create a temporary file
-	tempFile, err := os.CreateTemp("", "test.toml")
-	require.NoError(t, err, "Failed to create temp file")
-	defer os.Remove(tempFile.Name())
-
-	// Write some dummy TOML data to the temp file
-	dummyTOML := `
+	const base = `
 		availability_domain = "mQqX:US-ASHBURN-AD-2"
 		compartment_id = "ocid1.compartment.oc1...fsbq"
 		subnet_id = "ocid1.subnet.oc1.iad....feoplaka"
@@ -43,17 +38,18 @@ func TestNewConfig(t *testing.T) {
 		private_key_password = ""
 	`
 
-	_, err = tempFile.Write([]byte(dummyTOML))
-	require.NoError(t, err, "Failed to write to temp file")
+	load := func(t *testing.T, policy string) (*Config, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "provider.toml")
+		require.NoError(t, os.WriteFile(path, []byte(base+policy), 0600))
+		return NewConfig(path)
+	}
 
-	err = tempFile.Close()
-	require.NoError(t, err, "Failed to close temp file")
-
-	// Test case for successful read
-	t.Run("success", func(t *testing.T) {
-		got, err := NewConfig(tempFile.Name())
+	t.Run("disabled", func(t *testing.T) {
+		got, err := load(t, "allow_on_demand = false")
 		require.NoError(t, err, "NewConfig() should not have returned an error")
 		require.Equal(t, &Config{
+			AllowOnDemand:      new(false),
 			AvailabilityDomain: "mQqX:US-ASHBURN-AD-2",
 			CompartmentId:      "ocid1.compartment.oc1...fsbq",
 			SubnetID:           "ocid1.subnet.oc1.iad....feoplaka",
@@ -65,31 +61,44 @@ func TestNewConfig(t *testing.T) {
 			PrivateKeyPath:     "/home/ubuntu/.oci/private_key.pem",
 			PrivateKeyPassword: "",
 		}, got, "NewConfig() returned unexpected content")
+
+		got.AllowOnDemand = nil
+		require.ErrorContains(t, got.Validate(), "allow_on_demand")
 	})
 
-	// Test case for failed read (file does not exist)
-	t.Run("fail", func(t *testing.T) {
+	t.Run("enabled", func(t *testing.T) {
+		got, err := load(t, "allow_on_demand = true")
+		require.NoError(t, err)
+		require.Equal(t, new(true), got.AllowOnDemand)
+	})
+
+	for _, tc := range []struct {
+		name, policy, key string
+	}{
+		{"missing", "", "allow_on_demand"},
+		{"misspelled", "allow_on_demnad = false", "allow_on_demnad"},
+		{"nested", "[oci]\nallow_on_demand = true", "oci"},
+		{"wrong type", `allow_on_demand = "false"`, "allow_on_demand"},
+		{"wrong case", "ALLOW_ON_DEMAND = true", "ALLOW_ON_DEMAND"},
+		{"conflicting case", "allow_on_demand = false\nALLOW_ON_DEMAND = true", "ALLOW_ON_DEMAND"},
+		{"unknown key", "allow_on_demand = false\nprivate_key_passwrod = \"sensitive-value\"", "private_key_passwrod"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := load(t, tc.policy)
+			require.ErrorContains(t, err, tc.key)
+			require.NotContains(t, err.Error(), "sensitive-value")
+			require.Nil(t, got)
+		})
+	}
+
+	t.Run("missing file", func(t *testing.T) {
 		_, err := NewConfig("nonexistent.toml")
-		require.Error(t, err, "NewConfig() expected an error, got none")
+		require.Error(t, err)
 	})
 
-	// Test case for failed read (invalid TOML)
-	t.Run("fail", func(t *testing.T) {
-		// Create a temporary file
-		tempFile, err := os.CreateTemp("", "test.toml")
-		require.NoError(t, err, "Failed to create temp file")
-		defer os.Remove(tempFile.Name())
-
-		// Write some invalid TOML data to the temp file
-		invalidTOML := "invalid TOML"
-		_, err = tempFile.Write([]byte(invalidTOML))
-		require.NoError(t, err, "Failed to write to temp file")
-
-		err = tempFile.Close()
-		require.NoError(t, err, "Failed to close temp file")
-
-		_, err = NewConfig(tempFile.Name())
-		require.Error(t, err, "NewConfig() expected an error, got none")
+	t.Run("invalid TOML", func(t *testing.T) {
+		_, err := load(t, "invalid TOML")
+		require.Error(t, err)
 	})
 }
 
@@ -102,6 +111,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "valid config",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				AvailabilityDomain: "ad",
 				CompartmentId:      "compartment",
 				SubnetID:           "subnet",
@@ -118,6 +128,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "missing availability domain",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				CompartmentId:      "compartment",
 				SubnetID:           "subnet",
 				NsgID:              "nsg",
@@ -133,6 +144,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "missing compartment id",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				AvailabilityDomain: "ad",
 				SubnetID:           "subnet",
 				NsgID:              "nsg",
@@ -148,6 +160,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "missing subnet id",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				AvailabilityDomain: "ad",
 				CompartmentId:      "compartment",
 				NsgID:              "nsg",
@@ -163,6 +176,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "missing nsg id",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				AvailabilityDomain: "ad",
 				CompartmentId:      "compartment",
 				SubnetID:           "subnet",
@@ -178,6 +192,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "missing tenancy id",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				AvailabilityDomain: "ad",
 				CompartmentId:      "compartment",
 				SubnetID:           "subnet",
@@ -193,6 +208,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "missing user id",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				AvailabilityDomain: "ad",
 				CompartmentId:      "compartment",
 				SubnetID:           "subnet",
@@ -208,6 +224,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "missing region",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				AvailabilityDomain: "ad",
 				CompartmentId:      "compartment",
 				SubnetID:           "subnet",
@@ -223,6 +240,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "missing fingerprint",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				AvailabilityDomain: "ad",
 				CompartmentId:      "compartment",
 				SubnetID:           "subnet",
@@ -238,6 +256,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "missing private key path",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				AvailabilityDomain: "ad",
 				CompartmentId:      "compartment",
 				SubnetID:           "subnet",
@@ -253,6 +272,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "valid config with empty private key password",
 			config: &Config{
+				AllowOnDemand:      new(false),
 				AvailabilityDomain: "ad",
 				CompartmentId:      "compartment",
 				SubnetID:           "subnet",
