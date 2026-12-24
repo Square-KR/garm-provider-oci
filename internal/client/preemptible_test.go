@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -171,15 +172,23 @@ private_key_path = "key"
 			}
 			require.NoError(t, err)
 			compute := new(MockComputeClient)
+			if runner.FallbackShape != "" {
+				compute.On("ListInstances", t.Context(), mock.Anything).Return(core.ListInstancesResponse{}, nil).Once()
+			}
 			for _, result := range tc.results {
 				compute.On("LaunchInstance", t.Context(), mock.Anything).Return(core.LaunchInstanceResponse{}, result).Once()
 			}
 			cli := &OciCli{cfg: cfg, computeClient: compute}
 			_, err = cli.CreateInstance(t.Context(), runner)
 			require.ErrorIs(t, err, tc.results[len(tc.results)-1])
-			require.Len(t, compute.Calls, len(tc.results))
+			compute.AssertNumberOfCalls(t, "LaunchInstance", len(tc.results))
+			compute.AssertExpectations(t)
 			tokens := map[string]bool{}
-			for i, call := range compute.Calls {
+			i := 0
+			for _, call := range compute.Calls {
+				if call.Method != "LaunchInstance" {
+					continue
+				}
 				req := call.Arguments.Get(1).(core.LaunchInstanceRequest)
 				require.Equal(t, []string{data.Flavor, "VM.Standard.E4.Flex", data.Flavor}[i], *req.Shape)
 				require.Equal(t, runner.Preemptible && i < 2, req.PreemptibleInstanceConfig != nil)
@@ -189,7 +198,47 @@ private_key_path = "key"
 					require.False(t, tokens[*req.OpcRetryToken])
 					tokens[*req.OpcRetryToken] = true
 				}
+				i++
 			}
 		})
 	}
+}
+
+func TestFallbackRecoversLostLaunchResponse(t *testing.T) {
+	cfg := &config.Config{CompartmentId: "compartment", AllowOnDemand: common.Bool(true)}
+	data := testBootstrap(`{"preemptible":true,"fallback_shape":"VM.Standard.E4.Flex"}`)
+	data.PoolID = "pool"
+	runner, err := spec.GetRunnerSpecFromBootstrapParams(cfg, data, "controller")
+	require.NoError(t, err)
+	full := launchError{500, "InternalError", "Out of host capacity"}
+	for _, tier := range []int{2, 3} {
+		t.Run(fmt.Sprintf("tier-%d", tier), func(t *testing.T) {
+			compute := new(MockComputeClient)
+			cli := &OciCli{cfg: cfg, controllerID: "controller", computeClient: compute}
+			compute.On("ListInstances", t.Context(), mock.Anything).Return(core.ListInstancesResponse{}, nil).Once()
+			compute.On("LaunchInstance", t.Context(), mock.Anything).Return(core.LaunchInstanceResponse{}, full).Times(tier - 1)
+			var existing core.Instance
+			compute.On("LaunchInstance", t.Context(), mock.Anything).Run(func(args mock.Arguments) {
+				req := args.Get(1).(core.LaunchInstanceRequest)
+				existing = core.Instance{Id: common.String("ocid1.instance.existing"), FreeformTags: req.FreeformTags, Shape: req.Shape, LifecycleState: core.InstanceLifecycleStateProvisioning}
+			}).Return(core.LaunchInstanceResponse{}, context.DeadlineExceeded).Once()
+			_, err := cli.CreateInstance(t.Context(), runner)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			compute.On("ListInstances", t.Context(), mock.Anything).Return(core.ListInstancesResponse{Items: []core.Instance{existing}}, nil).Once()
+			compute.On("LaunchInstance", t.Context(), mock.Anything).Return(core.LaunchInstanceResponse{}, errors.New("duplicate launch")).Maybe()
+			recovered, err := cli.CreateInstance(t.Context(), runner)
+			require.NoError(t, err)
+			require.Equal(t, existing, recovered)
+			compute.AssertNumberOfCalls(t, "LaunchInstance", tier)
+		})
+	}
+}
+
+func TestFallbackStopsOnLookupError(t *testing.T) {
+	compute := new(MockComputeClient)
+	cli := &OciCli{cfg: &config.Config{}, computeClient: compute}
+	compute.On("ListInstances", t.Context(), mock.Anything).Return(core.ListInstancesResponse{}, context.DeadlineExceeded).Once()
+	_, err := cli.CreateInstance(t.Context(), &spec.RunnerSpec{Preemptible: true, FallbackShape: "VM.Standard.E4.Flex", AllowOnDemandFallback: true})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	compute.AssertNumberOfCalls(t, "LaunchInstance", 0)
 }
