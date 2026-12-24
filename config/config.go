@@ -18,14 +18,26 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
 
 func NewConfig(cfgFile string) (*Config, error) {
 	var config Config
-	if _, err := toml.DecodeFile(cfgFile, &config); err != nil {
+	metadata, err := toml.DecodeFile(cfgFile, &config)
+	if err != nil {
 		return nil, fmt.Errorf("error decoding config: %w", err)
+	}
+
+	if unknown := metadata.Undecoded(); len(unknown) > 0 {
+		return nil, fmt.Errorf("unknown config keys: %v", unknown)
+	}
+	// TOML struct matching ignores case, so an alias could override an explicit false.
+	for _, key := range metadata.Keys() {
+		if len(key) == 1 && key[0] != "allow_on_demand" && strings.EqualFold(key[0], "allow_on_demand") {
+			return nil, fmt.Errorf("invalid config key %q: use allow_on_demand", key[0])
+		}
 	}
 
 	if err := config.Validate(); err != nil {
@@ -49,6 +61,9 @@ type Config struct {
 }
 
 func (c *Config) Validate() error {
+	if c.AllowOnDemand == nil {
+		return fmt.Errorf("allow_on_demand is required")
+	}
 	if c.AvailabilityDomain == "" {
 		return fmt.Errorf("availability_domain is required")
 	}
