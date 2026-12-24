@@ -125,6 +125,22 @@ func (o *OciCli) CreateInstance(ctx context.Context, spec *spec.RunnerSpec) (cor
 		}
 	}
 
+	// A lost reply from a later tier must not cause a new launch on the primary shape.
+	if spec.FallbackShape != "" {
+		existing, err := o.FindInstanceByTags(ctx, req.FreeformTags)
+		if err == nil {
+			switch existing.LifecycleState {
+			case core.InstanceLifecycleStateProvisioning, core.InstanceLifecycleStateStarting, core.InstanceLifecycleStateRunning:
+				return *existing, nil
+			default:
+				return core.Instance{}, fmt.Errorf("existing runner is in state %s", existing.LifecycleState)
+			}
+		}
+		if !errors.Is(err, garmErrors.ErrNotFound) {
+			return core.Instance{}, fmt.Errorf("checking for an existing runner: %w", err)
+		}
+	}
+
 	instance, err := o.launch(ctx, req, spec.Preemptible)
 	if spec.FallbackShape == "" || !outOfHostCapacity(err) {
 		return instance, err

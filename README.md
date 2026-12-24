@@ -100,6 +100,8 @@ For an `amd64` pool with primary flavor `VM.Standard.E5.Flex`, set these pool pa
 
 The provider tries E5 preemptible first, then E4 preemptible. Only an OCI HTTP 500 `InternalError` with the message `Out of host capacity` (with or without a final period) advances the sequence. Timeouts, permission errors and other failures stop it. To reverse the order, swap the pool flavor and the fallback shape. Both must be distinct AMD Standard Flex shapes from E3 through E6. ARM pools can use a single preemptible shape.
 
+Before starting the sequence, the provider lists instances in the compartment. It reuses a provisioning, starting or running VM with matching controller, pool, runner name and OS tags. An ambiguous match or a lookup error stops the launch. Allow the provider to list instances and use unique runner names. This check depends on OCI list visibility. Keep one controller responsible for each runner.
+
 ### Control on-demand spending
 
 Set this switch in the provider TOML file. It applies to all pools using that file.
