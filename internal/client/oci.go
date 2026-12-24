@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	garmErrors "github.com/cloudbase/garm-provider-common/errors"
@@ -30,7 +31,7 @@ import (
 	"github.com/oracle/oci-go-sdk/v49/core"
 )
 
-func NewOciCli(ctx context.Context, cfg *config.Config) (*OciCli, error) {
+func NewOciCli(ctx context.Context, cfg *config.Config, controllerID string) (*OciCli, error) {
 	privateKey, err := cfg.GetPrivateKey()
 	if err != nil {
 		return nil, fmt.Errorf("error getting private key: %w", err)
@@ -48,6 +49,7 @@ func NewOciCli(ctx context.Context, cfg *config.Config) (*OciCli, error) {
 		return nil, fmt.Errorf("error creating compute client: %w", err)
 	}
 	return &OciCli{
+		controllerID:  controllerID,
 		computeClient: computeClient,
 		cfg:           cfg,
 	}, nil
@@ -62,6 +64,7 @@ type ClientInterface interface {
 }
 
 type OciCli struct {
+	controllerID  string
 	cfg           *config.Config
 	computeClient ClientInterface
 }
@@ -135,80 +138,112 @@ func (o *OciCli) CreateInstance(ctx context.Context, spec *spec.RunnerSpec) (cor
 	return response.Instance, nil
 }
 
-func (o *OciCli) GetInstance(ctx context.Context, instanceID string) (core.Instance, error) {
-	var inst string
-	if strings.HasPrefix(instanceID, "ocid1.instance") {
-		inst = instanceID
-	} else {
-		tags := map[string]string{
-			"Name": instanceID,
-		}
+func (o *OciCli) resolveInstanceID(ctx context.Context, idOrName string) (string, error) {
+	if strings.HasPrefix(idOrName, "ocid1.instance.") {
+		return idOrName, nil
+	}
+	if idOrName == "" {
+		return "", errors.New("instance name or ID is required")
+	}
+	instance, err := o.FindInstanceByTags(ctx, map[string]string{"Name": idOrName})
+	if err != nil {
+		return "", fmt.Errorf("failed to determine instance: %w", err)
+	}
+	return *instance.Id, nil
+}
 
-		tmp, err := o.FindInstanceByTags(ctx, tags)
-		if err != nil {
-			if errors.Is(err, garmErrors.ErrNotFound) {
-				return core.Instance{}, fmt.Errorf("instance not found")
-			}
-			return core.Instance{}, fmt.Errorf("failed to determine instance: %w", err)
-		}
-		inst = *tmp.Id
+func (o *OciCli) GetInstance(ctx context.Context, instanceID string) (core.Instance, error) {
+	id, err := o.resolveInstanceID(ctx, instanceID)
+	if err != nil {
+		return core.Instance{}, err
 	}
-	req := core.GetInstanceRequest{
-		InstanceId: &inst,
-	}
-	resp, err := o.computeClient.GetInstance(ctx, req)
+	resp, err := o.computeClient.GetInstance(ctx, core.GetInstanceRequest{InstanceId: &id})
 	if err != nil {
 		return core.Instance{}, fmt.Errorf("error getting instance: %w", err)
 	}
-
+	if resp.Id == nil || *resp.Id == "" {
+		return core.Instance{}, errors.New("OCI returned an instance without an ID")
+	}
 	return resp.Instance, nil
 }
 
 func (o *OciCli) DeleteInstance(ctx context.Context, instanceID string) error {
-	var inst string
-	if strings.HasPrefix(instanceID, "ocid1.instance") {
-		inst = instanceID
-	} else {
-		tags := map[string]string{
-			"Name": instanceID,
-		}
-
-		tmp, err := o.FindInstanceByTags(ctx, tags)
-		if err != nil {
-			if errors.Is(err, garmErrors.ErrNotFound) {
-				return nil
-			}
-			return fmt.Errorf("failed to determine instance: %w", err)
-		}
-		inst = *tmp.Id
+	id, err := o.resolveInstanceID(ctx, instanceID)
+	if errors.Is(err, garmErrors.ErrNotFound) {
+		return nil
 	}
-
-	request := core.TerminateInstanceRequest{
-		InstanceId: &inst,
-	}
-
-	_, err := o.computeClient.TerminateInstance(ctx, request)
 	if err != nil {
+		return err
+	}
+
+	_, err = o.computeClient.TerminateInstance(ctx, core.TerminateInstanceRequest{InstanceId: &id})
+	if err != nil {
+		// NotAuthorizedOrNotFound can also indicate missing permissions.
+		var serviceErr common.ServiceError
+		if errors.As(err, &serviceErr) && serviceErr.GetHTTPStatusCode() == http.StatusNotFound && serviceErr.GetCode() == "NotFound" {
+			return nil
+		}
 		return fmt.Errorf("error terminating instance: %w", err)
 	}
 	return nil
 }
 
 func (o *OciCli) ListInstances(ctx context.Context, poolID string) ([]core.Instance, error) {
-	request := core.ListInstancesRequest{
-		CompartmentId: &o.cfg.CompartmentId,
-	}
-	computeInstances, err := o.computeClient.ListInstances(ctx, request)
-	if err != nil {
-		return nil, fmt.Errorf("error listing instances: %w", err)
-	}
+	return o.listInstancesByTags(ctx, map[string]string{"GARM_POOL_ID": poolID})
+}
+
+func (o *OciCli) listInstancesByTags(ctx context.Context, tags map[string]string) ([]core.Instance, error) {
+	request := core.ListInstancesRequest{CompartmentId: &o.cfg.CompartmentId}
 	instances := []core.Instance{}
-	for _, instance := range computeInstances.Items {
-		if instance.FreeformTags["GARM_POOL_ID"] == poolID && instance.LifecycleState != core.InstanceLifecycleStateTerminated {
+	for {
+		page, err := o.computeClient.ListInstances(ctx, request)
+		if err != nil {
+			return nil, fmt.Errorf("error listing instances: %w", err)
+		}
+		for _, instance := range page.Items {
+			if instance.LifecycleState == core.InstanceLifecycleStateTerminated || instance.LifecycleState == core.InstanceLifecycleStateTerminating {
+				continue
+			}
+			if o.controllerID != "" && instance.FreeformTags["GARM_CONTROLLER_ID"] != o.controllerID {
+				continue
+			}
+			if !matchesTags(instance.FreeformTags, tags) {
+				continue
+			}
+			if instance.Id == nil || *instance.Id == "" {
+				return nil, errors.New("OCI returned an instance without an ID")
+			}
 			instances = append(instances, instance)
 		}
+		if page.OpcNextPage == nil || *page.OpcNextPage == "" {
+			return instances, nil
+		}
+		request.Page = page.OpcNextPage
 	}
-	return instances, nil
+}
+
+func matchesTags(actual, wanted map[string]string) bool {
+	for key, value := range wanted {
+		if actual[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+func (o *OciCli) FindInstanceByTags(ctx context.Context, tags map[string]string) (*core.Instance, error) {
+	instances, err := o.listInstancesByTags(ctx, tags)
+	if err != nil {
+		return nil, err
+	}
+	switch len(instances) {
+	case 0:
+		return nil, garmErrors.ErrNotFound
+	case 1:
+		return &instances[0], nil
+	default:
+		return nil, errors.New("multiple instances match the requested tags")
+	}
 }
 
 func (o *OciCli) StopInstance(ctx context.Context, instanceID string) error {
@@ -233,25 +268,4 @@ func (o *OciCli) StartInstance(ctx context.Context, instanceID string) error {
 		return fmt.Errorf("error starting instance: %w", err)
 	}
 	return nil
-}
-
-func (o *OciCli) FindInstanceByTags(ctx context.Context, tags map[string]string) (*core.Instance, error) {
-	request := core.ListInstancesRequest{
-		CompartmentId: &o.cfg.CompartmentId,
-	}
-	computeInstances, err := o.computeClient.ListInstances(ctx, request)
-	if err != nil {
-		return nil, fmt.Errorf("error listing instances: %w", err)
-	}
-	for _, instance := range computeInstances.Items {
-		if instance.LifecycleState != core.InstanceLifecycleStateTerminated {
-			for key, value := range tags {
-				if instance.FreeformTags[key] != value {
-					return nil, nil
-				}
-			}
-			return &instance, nil
-		}
-	}
-	return nil, nil
 }

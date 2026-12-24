@@ -36,7 +36,7 @@ func NewOciProvider(ctx context.Context, cfgFile string, controllerID string) (*
 	if err != nil {
 		return nil, fmt.Errorf("error loading config: %w", err)
 	}
-	ociCli, err := client.NewOciCli(ctx, conf)
+	ociCli, err := client.NewOciCli(ctx, conf, controllerID)
 	if err != nil {
 		return nil, fmt.Errorf("error creating oci client: %w", err)
 	}
