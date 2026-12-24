@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/cloudbase/garm-provider-common/params"
@@ -17,6 +19,21 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
+
+func testBootstrap(extra string) params.BootstrapInstance {
+	return params.BootstrapInstance{
+		Name:   "runner",
+		Flavor: "VM.Standard.E5.Flex",
+		Image:  "image",
+		OSType: params.Linux,
+		OSArch: params.Amd64,
+		Tools: []params.RunnerApplicationDownload{{
+			OS: common.String("linux"), Architecture: common.String("amd64"),
+			DownloadURL: common.String("MockURL"), Filename: common.String("garm-runner"),
+		}},
+		ExtraSpecs: json.RawMessage(extra),
+	}
+}
 
 func TestCreateInstancePreemptible(t *testing.T) {
 	for _, tt := range []struct {
@@ -31,17 +48,7 @@ func TestCreateInstancePreemptible(t *testing.T) {
 		{"no fallback on rejection", `{"preemptible":true}`, true, errors.New("preemptible launch rejected")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			runner, err := spec.GetRunnerSpecFromBootstrapParams(&config.Config{}, params.BootstrapInstance{
-				OSType: params.Linux,
-				OSArch: "amd64",
-				Tools: []params.RunnerApplicationDownload{{
-					OS:           common.String("linux"),
-					Architecture: common.String("amd64"),
-					DownloadURL:  common.String("MockURL"),
-					Filename:     common.String("garm-runner"),
-				}},
-				ExtraSpecs: json.RawMessage(tt.extraSpecs),
-			}, "controller")
+			runner, err := spec.GetRunnerSpecFromBootstrapParams(&config.Config{}, testBootstrap(tt.extraSpecs), "controller")
 			require.NoError(t, err)
 
 			compute := new(MockComputeClient)
@@ -86,4 +93,103 @@ func TestPreemptibleLaunchRetryToken(t *testing.T) {
 	require.Equal(t, first, launch("runner-1"))
 	require.NotEqual(t, first, launch("runner-2"))
 	compute.AssertExpectations(t)
+}
+func TestInvalidFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra string
+	}{
+		{"same shape", `{"preemptible":true,"fallback_shape":"VM.Standard.E5.Flex"}`},
+		{"cross architecture", `{"preemptible":true,"fallback_shape":"VM.Standard.A1.Flex"}`},
+		{"unknown shape", `{"preemptible":true,"fallback_shape":"invalid"}`},
+		{"on demand pool", `{"fallback_shape":"VM.Standard.E4.Flex"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := spec.GetRunnerSpecFromBootstrapParams(&config.Config{}, testBootstrap(tc.extra), "controller")
+			require.ErrorContains(t, err, "fallback_shape requires")
+		})
+	}
+}
+
+type launchError struct {
+	status        int
+	code, message string
+}
+
+func (e launchError) Error() string           { return e.message }
+func (e launchError) GetHTTPStatusCode() int  { return e.status }
+func (e launchError) GetCode() string         { return e.code }
+func (e launchError) GetMessage() string      { return e.message }
+func (e launchError) GetOpcRequestID() string { return "request" }
+
+func TestCapacityPolicy(t *testing.T) {
+	const base = `
+availability_domain = "ad"
+compartment_id = "compartment"
+subnet_id = "subnet"
+network_security_group_id = "nsg"
+tenancy_id = "tenancy"
+user_id = "user"
+region = "region"
+fingerprint = "fingerprint"
+private_key_path = "key"
+`
+	const enabled = "allow_on_demand = true"
+	const disabled = "allow_on_demand = false"
+	const both = `{"preemptible":true,"fallback_shape":"VM.Standard.E4.Flex"}`
+	full := launchError{500, "InternalError", "Out of host capacity."}
+	for _, tc := range []struct {
+		name, policy, extra string
+		results             []error
+	}{
+		{"legacy direct", "", `{}`, []error{nil}},
+		{"enabled direct", enabled, `{}`, []error{nil}},
+		{"blocked implicit", disabled, `{}`, nil},
+		{"blocked explicit", disabled, `{"preemptible":false}`, nil},
+		{"single spot only", enabled, `{"preemptible":true}`, []error{full}},
+		{"first available", enabled, both, []error{nil}},
+		{"second available", disabled, both, []error{full, nil}},
+		{"default stops after spot", "", both, []error{full, full}},
+		{"disabled stops after spot", disabled, both, []error{full, full}},
+		{"third available", enabled, both, []error{full, full, nil}},
+		{"third failure stops", enabled, both, []error{full, full, full}},
+		{"first timeout", enabled, both, []error{context.DeadlineExceeded}},
+		{"second timeout", enabled, both, []error{full, context.DeadlineExceeded}},
+		{"generic error", enabled, both, []error{launchError{500, "InternalError", "Internal server error"}}},
+		{"permission failure", enabled, both, []error{launchError{403, "NotAuthorized", "Out of host capacity"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "provider.toml")
+			require.NoError(t, os.WriteFile(path, []byte(base+tc.policy), 0600))
+			cfg, err := config.NewConfig(path)
+			require.NoError(t, err)
+			data := testBootstrap(tc.extra)
+			runner, err := spec.GetRunnerSpecFromBootstrapParams(cfg, data, "controller")
+			if tc.results == nil {
+				require.ErrorContains(t, err, "on-demand launches are disabled")
+				require.Nil(t, runner)
+				return
+			}
+			require.NoError(t, err)
+			compute := new(MockComputeClient)
+			for _, result := range tc.results {
+				compute.On("LaunchInstance", t.Context(), mock.Anything).Return(core.LaunchInstanceResponse{}, result).Once()
+			}
+			cli := &OciCli{cfg: cfg, computeClient: compute}
+			_, err = cli.CreateInstance(t.Context(), runner)
+			require.ErrorIs(t, err, tc.results[len(tc.results)-1])
+			require.Len(t, compute.Calls, len(tc.results))
+			tokens := map[string]bool{}
+			for i, call := range compute.Calls {
+				req := call.Arguments.Get(1).(core.LaunchInstanceRequest)
+				require.Equal(t, []string{data.Flavor, "VM.Standard.E4.Flex", data.Flavor}[i], *req.Shape)
+				require.Equal(t, runner.Preemptible && i < 2, req.PreemptibleInstanceConfig != nil)
+				require.Equal(t, data.Image, *req.SourceDetails.(core.InstanceSourceViaImageDetails).ImageId)
+				if runner.Preemptible {
+					require.NotEmpty(t, req.OpcRetryToken)
+					require.False(t, tokens[*req.OpcRetryToken])
+					tokens[*req.OpcRetryToken] = true
+				}
+			}
+		})
+	}
 }

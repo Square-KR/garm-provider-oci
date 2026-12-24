@@ -123,11 +123,42 @@ func (o *OciCli) CreateInstance(ctx context.Context, spec *spec.RunnerSpec) (cor
 				PreserveBootVolume: common.Bool(false),
 			},
 		}
+	}
 
+	instance, err := o.launch(ctx, req, spec.Preemptible)
+	if spec.FallbackShape == "" || !outOfHostCapacity(err) {
+		return instance, err
+	}
+
+	req.Shape = &spec.FallbackShape
+	instance, err = o.launch(ctx, req, true)
+	if !spec.AllowOnDemandFallback || !outOfHostCapacity(err) {
+		return instance, err
+	}
+
+	req.Shape = &spec.BootstrapParams.Flavor
+	req.PreemptibleInstanceConfig = nil
+	return o.launch(ctx, req, true)
+}
+
+func outOfHostCapacity(err error) bool {
+	var serviceErr common.ServiceError
+	if !errors.As(err, &serviceErr) || serviceErr.GetHTTPStatusCode() != http.StatusInternalServerError || serviceErr.GetCode() != "InternalError" {
+		return false
+	}
+	message := strings.TrimSpace(serviceErr.GetMessage())
+	return strings.EqualFold(strings.TrimSuffix(message, "."), "Out of host capacity")
+}
+
+func (o *OciCli) launch(ctx context.Context, req core.LaunchInstanceRequest, stableToken bool) (core.Instance, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Instance{}, err
+	}
+	if stableToken {
 		// The SDK generates a new token per call. GARM can repeat the same launch in a new process.
 		payload, err := json.Marshal(req.LaunchInstanceDetails)
 		if err != nil {
-			return core.Instance{}, fmt.Errorf("encoding preemptible launch details: %w", err)
+			return core.Instance{}, fmt.Errorf("encoding launch details: %w", err)
 		}
 		req.OpcRetryToken = common.String(fmt.Sprintf("%x", sha256.Sum256(payload)))
 	}

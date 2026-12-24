@@ -80,6 +80,7 @@ func newExtraSpecsFromBootstrapData(data params.BootstrapInstance) (*extraSpecs,
 }
 
 type extraSpecs struct {
+	FallbackShape   string   `json:"fallback_shape,omitempty" jsonschema:"description=Second preemptible AMD Flex shape."`
 	Preemptible     bool     `json:"preemptible,omitempty" jsonschema:"description=Launch a preemptible instance."`
 	Ocpus           float32  `json:"ocpus,omitempty" jsonschema:"description=Number of OCPUs"`
 	MemoryInGBs     float32  `json:"memory_in_gbs,omitempty" jsonschema:"description=Memory in GBs"`
@@ -90,6 +91,14 @@ type extraSpecs struct {
 	ExtraPackages   []string `json:"extra_packages,omitempty" jsonschema:"description=Extra packages to install on the VM."`
 	// The Cloudconfig struct from common package
 	cloudconfig.CloudConfigSpec
+}
+
+func isAMDFlex(shape string) bool {
+	switch shape {
+	case "VM.Standard.E3.Flex", "VM.Standard.E4.Flex", "VM.Standard.E5.Flex", "VM.Standard.E6.Flex":
+		return true
+	}
+	return false
 }
 
 func GetRunnerSpecFromBootstrapParams(cfg *config.Config, data params.BootstrapInstance, controllerID string) (*RunnerSpec, error) {
@@ -103,15 +112,26 @@ func GetRunnerSpecFromBootstrapParams(cfg *config.Config, data params.BootstrapI
 		return nil, fmt.Errorf("error loading extra specs: %w", err)
 	}
 
+	if !extraSpecs.Preemptible && cfg.AllowOnDemand != nil && !*cfg.AllowOnDemand {
+		return nil, fmt.Errorf("on-demand launches are disabled")
+	}
+	if fallback := extraSpecs.FallbackShape; fallback != "" {
+		if !extraSpecs.Preemptible || data.OSArch != params.Amd64 || !isAMDFlex(data.Flavor) || !isAMDFlex(fallback) || fallback == data.Flavor {
+			return nil, fmt.Errorf("fallback_shape requires a preemptible amd64 pool with two distinct AMD Standard Flex shapes (E3 through E6)")
+		}
+	}
+
 	spec := &RunnerSpec{
-		AvailabilityDomain: cfg.AvailabilityDomain,
-		CompartmentID:      cfg.CompartmentId,
-		SubnetID:           cfg.SubnetID,
-		NsgID:              cfg.NsgID,
-		ControllerID:       controllerID,
-		Tools:              tools,
-		BootstrapParams:    data,
-		ExtraPackages:      extraSpecs.ExtraPackages,
+		FallbackShape:         extraSpecs.FallbackShape,
+		AllowOnDemandFallback: extraSpecs.FallbackShape != "" && cfg.AllowOnDemand != nil && *cfg.AllowOnDemand,
+		AvailabilityDomain:    cfg.AvailabilityDomain,
+		CompartmentID:         cfg.CompartmentId,
+		SubnetID:              cfg.SubnetID,
+		NsgID:                 cfg.NsgID,
+		ControllerID:          controllerID,
+		Tools:                 tools,
+		BootstrapParams:       data,
+		ExtraPackages:         extraSpecs.ExtraPackages,
 	}
 
 	spec.MergeExtraSpecs(extraSpecs)
@@ -123,23 +143,25 @@ func GetRunnerSpecFromBootstrapParams(cfg *config.Config, data params.BootstrapI
 }
 
 type RunnerSpec struct {
-	AvailabilityDomain string
-	CompartmentID      string
-	SubnetID           string
-	NsgID              string
-	BootVolumeSize     int64
-	Preemptible        bool
-	UserData           string
-	ControllerID       string
-	Ocpus              float32
-	MemoryInGBs        float32
-	SSHPublicKeys      []string
-	DisableUpdates     bool
-	ExtraPackages      []string
-	EnableBootDebug    bool
-	Tools              params.RunnerApplicationDownload
-	BootstrapParams    params.BootstrapInstance
-	mux                sync.Mutex
+	FallbackShape         string
+	AllowOnDemandFallback bool
+	AvailabilityDomain    string
+	CompartmentID         string
+	SubnetID              string
+	NsgID                 string
+	BootVolumeSize        int64
+	Preemptible           bool
+	UserData              string
+	ControllerID          string
+	Ocpus                 float32
+	MemoryInGBs           float32
+	SSHPublicKeys         []string
+	DisableUpdates        bool
+	ExtraPackages         []string
+	EnableBootDebug       bool
+	Tools                 params.RunnerApplicationDownload
+	BootstrapParams       params.BootstrapInstance
+	mux                   sync.Mutex
 }
 
 func (r *RunnerSpec) MergeExtraSpecs(extraSpecs *extraSpecs) {

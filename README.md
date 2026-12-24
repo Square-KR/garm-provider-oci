@@ -82,7 +82,39 @@ Add `"preemptible": true` to the pool's extra specs. For example, pass this flag
 
 Use a boot volume at least as large as the source image. If you omit `preemptible` or set it to `false`, the provider requests on-demand capacity.
 
-OCI can reclaim a [preemptible instance](https://docs.oracle.com/en-us/iaas/Content/Compute/Concepts/preemptible.htm) during a job. On reclamation, OCI terminates the VM and deletes its boot volume. Use this pool for jobs you can rerun. If OCI rejects a preemptible launch, the provider returns the error to GARM without trying on-demand capacity.
+OCI can reclaim a [preemptible instance](https://docs.oracle.com/en-us/iaas/Content/Compute/Concepts/preemptible.htm) during a job. On reclamation, OCI terminates the VM and deletes its boot volume. Use this pool for jobs you can rerun. By default, a failed preemptible launch returns an error to GARM without trying on-demand capacity.
+
+### Try a second shape when a host is unavailable
+
+For an `amd64` pool with primary flavor `VM.Standard.E5.Flex`, set these pool parameters. Choose an image and CPU, memory and disk settings that work on both shapes.
+
+```json
+{
+    "preemptible": true,
+    "fallback_shape": "VM.Standard.E4.Flex",
+    "ocpus": 2,
+    "memory_in_gbs": 12,
+    "boot_volume_size": 50
+}
+```
+
+The provider tries E5 preemptible first, then E4 preemptible. Only an OCI HTTP 500 `InternalError` with the message `Out of host capacity` (with or without a final period) advances the sequence. Timeouts, permission errors and other failures stop it. To reverse the order, swap the pool flavor and the fallback shape. Both must be distinct AMD Standard Flex shapes from E3 through E6. ARM pools can use a single preemptible shape.
+
+### Control on-demand spending
+
+Set this switch in the provider TOML file. It applies to all pools using that file.
+
+```toml
+allow_on_demand = false
+```
+
+| Setting | Direct on-demand launch | After both preemptible shapes run out of capacity |
+| --- | --- | --- |
+| Omitted | Allowed for compatibility | Stop |
+| `false` | Blocked | Stop |
+| `true` | Allowed | Try the primary shape once at on-demand rates |
+
+The third attempt requires both `fallback_shape` and an explicit `allow_on_demand = true`. A single-shape preemptible pool never falls back to on-demand. Changes affect new provider invocations. Existing VMs keep running.
 
 ## Tweaking the provider
 
@@ -95,6 +127,10 @@ To this end, this provider supports the following extra specs schema:
     "$schema": "http://cloudbase.it/garm-provider-oci/schemas/extra_specs#",
     "type": "object",
     "properties": {
+        "fallback_shape": {
+            "type": "string",
+            "description": "Optional second preemptible AMD Standard Flex shape."
+        },
         "preemptible": {
             "type": "boolean",
             "default": false,

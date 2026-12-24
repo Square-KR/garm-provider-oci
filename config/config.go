@@ -35,6 +35,7 @@ func NewConfig(cfgFile string) (*Config, error) {
 }
 
 type Config struct {
+	AllowOnDemand      *bool  `toml:"allow_on_demand"`
 	AvailabilityDomain string `toml:"availability_domain"`
 	CompartmentId      string `toml:"compartment_id"`
 	SubnetID           string `toml:"subnet_id"`
