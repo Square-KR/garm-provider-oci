@@ -23,7 +23,8 @@ Copy the binary on the same system where garm is running, and [point to it in th
 
 The config file for this external provider is a simple toml used to configure the OCI credentials it needs to spin up virtual machines.
 
-```bash
+```toml
+allow_on_demand = false
 availability_domain = "mQqX:US-ASHBURN-AD-2"
 compartment_id = "ocid1.compartment.oc1...fsbq"
 subnet_id = "ocid1.subnet.oc1.iad....feoplaka"
@@ -37,6 +38,8 @@ private_key_password = ""
 ```
 
 ## Creating a pool
+
+The Windows example requests on-demand capacity. Set `allow_on_demand = true` only if you want to pay on-demand rates.
 
 After you [add it to garm as an external provider](https://github.com/cloudbase/garm/blob/main/doc/providers.md#the-external-provider), you need to create a pool that uses it. Assuming you named your external provider as ```oci``` in the garm config, the following command should create a new pool:
 
@@ -82,7 +85,7 @@ Add `"preemptible": true` to the pool's extra specs. For example, pass this flag
 --extra-specs '{"preemptible":true,"ocpus":2,"memory_in_gbs":12,"boot_volume_size":50}'
 ```
 
-Use a boot volume at least as large as the source image. If you omit `preemptible` or set it to `false`, the provider requests on-demand capacity.
+Use a boot volume at least as large as the source image. If you omit `preemptible` or set it to `false`, the provider requires `allow_on_demand = true` to launch the VM.
 
 OCI can reclaim a [preemptible instance](https://docs.oracle.com/en-us/iaas/Content/Compute/Concepts/preemptible.htm) during a job. On reclamation, OCI terminates the VM and deletes its boot volume. Use this pool for jobs you can rerun. By default, a failed preemptible launch returns an error to GARM without trying on-demand capacity.
 
@@ -98,11 +101,15 @@ The Linux example uses `VM.Standard.E6.Flex` as the pool flavor and [examples/e6
 
 Only an OCI HTTP 500 `InternalError` with the message `Out of host capacity` (with or without a final period) advances the sequence. Timeouts, permission errors and other failures stop it. To reverse the order, swap the pool flavor and the fallback shape. Both must be distinct AMD Standard Flex shapes from E3 through E6. ARM pools can use a single preemptible shape.
 
-Before starting the sequence, the provider lists instances in the compartment. It reuses a provisioning, starting or running VM with matching controller, pool, runner name and OS tags. An ambiguous match or a lookup error stops the launch. Allow the provider to list instances and use unique runner names. This check depends on OCI list visibility. Keep one controller responsible for each runner.
+Before starting the sequence, the provider lists instances in the compartment. It reuses a provisioning, starting or running VM only when the controller, pool, runner name, OS tags and bootstrap attempt match. A different or missing attempt tag, multiple matches or a lookup error stops the launch. Allow the provider to list instances and use unique runner names. This check depends on OCI list visibility. Keep one controller responsible for each runner.
+
+When GARM deletes a runner by name after a lost launch response, the provider checks again after one second and then after two more seconds if the VM is still missing. A VM that appears later can still escape cleanup. Monitor the runner compartment for leftover instances.
+
+Grant the provider permission to read instances. It checks the controller tag before it deletes, starts or stops a VM by OCID.
 
 ### Control on-demand spending
 
-Set this switch in the provider TOML file. It applies to all pools using that file.
+Before upgrading, set this required switch at the root of the provider TOML file. The switch applies to all pools using that file. The provider rejects unknown keys.
 
 ```toml
 allow_on_demand = false
@@ -110,7 +117,6 @@ allow_on_demand = false
 
 | Setting | Direct on-demand launch | After both preemptible shapes run out of capacity |
 | --- | --- | --- |
-| Omitted | Allowed for compatibility | Stop |
 | `false` | Blocked | Stop |
 | `true` | Allowed | Try the primary shape once at on-demand rates |
 

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	garmErrors "github.com/cloudbase/garm-provider-common/errors"
 	"github.com/cloudbase/garm-provider-oci/config"
@@ -127,8 +128,18 @@ func (o *OciCli) CreateInstance(ctx context.Context, spec *spec.RunnerSpec) (cor
 
 	// A lost reply from a later tier must not cause a new launch on the primary shape.
 	if spec.FallbackShape != "" {
-		existing, err := o.FindInstanceByTags(ctx, req.FreeformTags)
+		const attemptTag = "GARM_ATTEMPT_ID"
+		token := spec.BootstrapParams.InstanceToken
+		if token == "" {
+			token = spec.UserData
+		}
+		attemptID := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
+		runnerTags := req.FreeformTags
+		existing, err := o.FindInstanceByTags(ctx, runnerTags)
 		if err == nil {
+			if existing.FreeformTags[attemptTag] != attemptID {
+				return core.Instance{}, errors.New("existing runner does not match the current bootstrap attempt")
+			}
 			switch existing.LifecycleState {
 			case core.InstanceLifecycleStateProvisioning, core.InstanceLifecycleStateStarting, core.InstanceLifecycleStateRunning:
 				return *existing, nil
@@ -139,6 +150,7 @@ func (o *OciCli) CreateInstance(ctx context.Context, spec *spec.RunnerSpec) (cor
 		if !errors.Is(err, garmErrors.ErrNotFound) {
 			return core.Instance{}, fmt.Errorf("checking for an existing runner: %w", err)
 		}
+		req.FreeformTags[attemptTag] = attemptID
 	}
 
 	instance, err := o.launch(ctx, req, spec.Preemptible)
@@ -214,8 +226,47 @@ func (o *OciCli) GetInstance(ctx context.Context, instanceID string) (core.Insta
 	return resp.Instance, nil
 }
 
+func (o *OciCli) requireOwnedInstance(ctx context.Context, id string) error {
+	if strings.TrimSpace(o.controllerID) == "" {
+		return errors.New("controller ID is required to modify an instance")
+	}
+	instance, err := o.GetInstance(ctx, id)
+	if err != nil {
+		return err
+	}
+	if *instance.Id != id || instance.FreeformTags["GARM_CONTROLLER_ID"] != o.controllerID {
+		return errors.New("instance does not belong to this controller")
+	}
+	return nil
+}
+
+func instanceNotFound(err error) bool {
+	// NotAuthorizedOrNotFound can also indicate missing permissions.
+	var serviceErr common.ServiceError
+	return errors.As(err, &serviceErr) && serviceErr.GetHTTPStatusCode() == http.StatusNotFound && serviceErr.GetCode() == "NotFound"
+}
+
+func (o *OciCli) resolveDeleteID(ctx context.Context, idOrName string) (string, error) {
+	id, err := o.resolveInstanceID(ctx, idOrName)
+	for _, delay := range []time.Duration{time.Second, 2 * time.Second} {
+		if !errors.Is(err, garmErrors.ErrNotFound) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(delay):
+		}
+		id, err = o.resolveInstanceID(ctx, idOrName)
+	}
+	return id, err
+}
+
 func (o *OciCli) DeleteInstance(ctx context.Context, instanceID string) error {
-	id, err := o.resolveInstanceID(ctx, instanceID)
+	if strings.TrimSpace(o.controllerID) == "" {
+		return errors.New("controller ID is required to modify an instance")
+	}
+	id, err := o.resolveDeleteID(ctx, instanceID)
 	if errors.Is(err, garmErrors.ErrNotFound) {
 		return nil
 	}
@@ -223,13 +274,17 @@ func (o *OciCli) DeleteInstance(ctx context.Context, instanceID string) error {
 		return err
 	}
 
-	_, err = o.computeClient.TerminateInstance(ctx, core.TerminateInstanceRequest{InstanceId: &id})
-	if err != nil {
-		// NotAuthorizedOrNotFound can also indicate missing permissions.
-		var serviceErr common.ServiceError
-		if errors.As(err, &serviceErr) && serviceErr.GetHTTPStatusCode() == http.StatusNotFound && serviceErr.GetCode() == "NotFound" {
+	if strings.HasPrefix(instanceID, "ocid1.instance.") {
+		err = o.requireOwnedInstance(ctx, id)
+		if instanceNotFound(err) {
 			return nil
 		}
+		if err != nil {
+			return err
+		}
+	}
+	_, err = o.computeClient.TerminateInstance(ctx, core.TerminateInstanceRequest{InstanceId: &id})
+	if err != nil && !instanceNotFound(err) {
 		return fmt.Errorf("error terminating instance: %w", err)
 	}
 	return nil
@@ -294,6 +349,9 @@ func (o *OciCli) FindInstanceByTags(ctx context.Context, tags map[string]string)
 }
 
 func (o *OciCli) StopInstance(ctx context.Context, instanceID string) error {
+	if err := o.requireOwnedInstance(ctx, instanceID); err != nil {
+		return err
+	}
 	req := core.InstanceActionRequest{
 		Action:     core.InstanceActionActionStop,
 		InstanceId: &instanceID,
@@ -306,6 +364,9 @@ func (o *OciCli) StopInstance(ctx context.Context, instanceID string) error {
 }
 
 func (o *OciCli) StartInstance(ctx context.Context, instanceID string) error {
+	if err := o.requireOwnedInstance(ctx, instanceID); err != nil {
+		return err
+	}
 	req := core.InstanceActionRequest{
 		Action:     core.InstanceActionActionStart,
 		InstanceId: &instanceID,

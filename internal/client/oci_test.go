@@ -236,10 +236,7 @@ func TestDeleteInstanceWithName(t *testing.T) {
 		PrivateKeyPath:     "private_key_path",
 	}
 	mockComputeClient := new(MockComputeClient)
-	ociCli := &OciCli{
-		computeClient: mockComputeClient,
-		cfg:           cfg,
-	}
+	ociCli := NewMockOciCli(cfg, "controller", mockComputeClient)
 	inst := "instance"
 	mockComputeClient.On("ListInstances", ctx, core.ListInstancesRequest{
 		CompartmentId: &cfg.CompartmentId,
@@ -249,7 +246,7 @@ func TestDeleteInstanceWithName(t *testing.T) {
 			AvailabilityDomain: &cfg.AvailabilityDomain,
 			CompartmentId:      &cfg.CompartmentId,
 			Region:             &cfg.Region,
-			FreeformTags:       map[string]string{"Name": inst},
+			FreeformTags:       map[string]string{"Name": inst, "GARM_CONTROLLER_ID": "controller"},
 			LifecycleState:     core.InstanceLifecycleStateRunning,
 		}}}, nil)
 	mockComputeClient.On("TerminateInstance", ctx, core.TerminateInstanceRequest{
@@ -259,6 +256,7 @@ func TestDeleteInstanceWithName(t *testing.T) {
 	err := ociCli.DeleteInstance(ctx, inst)
 
 	assert.Nil(t, err)
+	mockComputeClient.AssertExpectations(t)
 }
 
 func TestDeleteInstanceWithId(t *testing.T) {
@@ -275,11 +273,11 @@ func TestDeleteInstanceWithId(t *testing.T) {
 		PrivateKeyPath:     "private_key_path",
 	}
 	mockComputeClient := new(MockComputeClient)
-	ociCli := &OciCli{
-		computeClient: mockComputeClient,
-		cfg:           cfg,
-	}
+	ociCli := NewMockOciCli(cfg, "controller", mockComputeClient)
 	inst := "ocid1.instance.oc1.iad.aaaaaaaamf7"
+	mockComputeClient.On("GetInstance", ctx, core.GetInstanceRequest{InstanceId: &inst}).Return(core.GetInstanceResponse{
+		Instance: core.Instance{Id: &inst, FreeformTags: map[string]string{"GARM_CONTROLLER_ID": "controller"}},
+	}, nil)
 	mockComputeClient.On("TerminateInstance", ctx, core.TerminateInstanceRequest{
 		InstanceId: &inst,
 	}).Return(core.TerminateInstanceResponse{}, nil)
@@ -287,6 +285,7 @@ func TestDeleteInstanceWithId(t *testing.T) {
 	err := ociCli.DeleteInstance(ctx, inst)
 
 	assert.Nil(t, err)
+	mockComputeClient.AssertExpectations(t)
 }
 
 func TestListInstances(t *testing.T) {
@@ -351,11 +350,11 @@ func TestStopInstance(t *testing.T) {
 		PrivateKeyPath:     "private_key_path",
 	}
 	mockComputeClient := new(MockComputeClient)
-	ociCli := &OciCli{
-		computeClient: mockComputeClient,
-		cfg:           cfg,
-	}
+	ociCli := NewMockOciCli(cfg, "controller", mockComputeClient)
 	inst := "ocid1.instance.oc1.iad.aaaaaaaamf7"
+	mockComputeClient.On("GetInstance", ctx, core.GetInstanceRequest{InstanceId: &inst}).Return(core.GetInstanceResponse{
+		Instance: core.Instance{Id: &inst, FreeformTags: map[string]string{"GARM_CONTROLLER_ID": "controller"}},
+	}, nil)
 	mockComputeClient.On("InstanceAction", ctx, core.InstanceActionRequest{
 		InstanceId: &inst,
 		Action:     core.InstanceActionActionStop,
@@ -364,6 +363,7 @@ func TestStopInstance(t *testing.T) {
 	err := ociCli.StopInstance(ctx, inst)
 
 	assert.Nil(t, err)
+	mockComputeClient.AssertExpectations(t)
 }
 
 func TestStartInstance(t *testing.T) {
@@ -380,11 +380,11 @@ func TestStartInstance(t *testing.T) {
 		PrivateKeyPath:     "private_key_path",
 	}
 	mockComputeClient := new(MockComputeClient)
-	ociCli := &OciCli{
-		computeClient: mockComputeClient,
-		cfg:           cfg,
-	}
+	ociCli := NewMockOciCli(cfg, "controller", mockComputeClient)
 	inst := "ocid1.instance.oc1.iad.aaaaaaaamf7"
+	mockComputeClient.On("GetInstance", ctx, core.GetInstanceRequest{InstanceId: &inst}).Return(core.GetInstanceResponse{
+		Instance: core.Instance{Id: &inst, FreeformTags: map[string]string{"GARM_CONTROLLER_ID": "controller"}},
+	}, nil)
 	mockComputeClient.On("InstanceAction", ctx, core.InstanceActionRequest{
 		InstanceId: &inst,
 		Action:     core.InstanceActionActionStart,
@@ -393,6 +393,7 @@ func TestStartInstance(t *testing.T) {
 	err := ociCli.StartInstance(ctx, inst)
 
 	assert.Nil(t, err)
+	mockComputeClient.AssertExpectations(t)
 }
 
 func TestFindInstanceByTags(t *testing.T) {
