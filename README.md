@@ -7,7 +7,7 @@ The OCI external provider allows [garm](https://github.com/cloudbase/garm) to cr
 Clone the repo:
 
 ```bash
-git clone https://github.com/cloudbase/garm-provider-oci
+git clone https://github.com/Square-KR/garm-provider-oci
 ```
 
 Build the binary:
@@ -72,6 +72,18 @@ garm-cli pool create \
 
 Always find a recent image to use. For example, to see available Windows Server 2022 VM Images, you can access [windows-server-2022-vm](https://docs.oracle.com/en-us/iaas/images/windows-server-2022-vm/).
 
+## Run a pool on preemptible capacity
+
+Add `"preemptible": true` to the pool's extra specs. For example, pass this flag to `garm-cli pool create` with a compatible Linux image and shape.
+
+```bash
+--extra-specs '{"preemptible":true,"ocpus":2,"memory_in_gbs":12,"boot_volume_size":50}'
+```
+
+Use a boot volume at least as large as the source image. If you omit `preemptible` or set it to `false`, the provider requests on-demand capacity.
+
+OCI can reclaim a [preemptible instance](https://docs.oracle.com/en-us/iaas/Content/Compute/Concepts/preemptible.htm) during a job. On reclamation, OCI terminates the VM and deletes its boot volume. Use this pool for jobs you can rerun. If OCI rejects a preemptible launch, the provider returns the error to GARM without trying on-demand capacity.
+
 ## Tweaking the provider
 
 Garm supports sending opaque json encoded configs to the IaaS providers it hooks into. This allows the providers to implement some very provider specific functionality that doesn't necessarily translate well to other providers. Features that may exists on OCI, may not exist on Azure or AWS and vice versa.
@@ -83,6 +95,11 @@ To this end, this provider supports the following extra specs schema:
     "$schema": "http://cloudbase.it/garm-provider-oci/schemas/extra_specs#",
     "type": "object",
     "properties": {
+        "preemptible": {
+            "type": "boolean",
+            "default": false,
+            "description": "Request OCI preemptible capacity and delete the boot volume on reclamation."
+        },
         "ocpus": {
             "type": "number",
             "description": "Number of OCPUs"

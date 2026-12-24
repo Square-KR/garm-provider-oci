@@ -17,6 +17,8 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -111,6 +113,20 @@ func (o *OciCli) CreateInstance(ctx context.Context, spec *spec.RunnerSpec) (cor
 				BootVolumeSizeInGBs: &spec.BootVolumeSize,
 			},
 		},
+	}
+	if spec.Preemptible {
+		req.PreemptibleInstanceConfig = &core.PreemptibleInstanceConfigDetails{
+			PreemptionAction: core.TerminatePreemptionAction{
+				PreserveBootVolume: common.Bool(false),
+			},
+		}
+
+		// The SDK generates a new token per call. GARM can repeat the same launch in a new process.
+		payload, err := json.Marshal(req.LaunchInstanceDetails)
+		if err != nil {
+			return core.Instance{}, fmt.Errorf("encoding preemptible launch details: %w", err)
+		}
+		req.OpcRetryToken = common.String(fmt.Sprintf("%x", sha256.Sum256(payload)))
 	}
 	response, err := o.computeClient.LaunchInstance(ctx, req)
 	if err != nil {

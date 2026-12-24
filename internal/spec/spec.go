@@ -80,6 +80,7 @@ func newExtraSpecsFromBootstrapData(data params.BootstrapInstance) (*extraSpecs,
 }
 
 type extraSpecs struct {
+	Preemptible     bool     `json:"preemptible,omitempty" jsonschema:"description=Launch a preemptible instance."`
 	Ocpus           float32  `json:"ocpus,omitempty" jsonschema:"description=Number of OCPUs"`
 	MemoryInGBs     float32  `json:"memory_in_gbs,omitempty" jsonschema:"description=Memory in GBs"`
 	BootVolumeSize  int64    `json:"boot_volume_size,omitempty" jsonschema:"description=Boot volume size in GBs"`
@@ -127,6 +128,7 @@ type RunnerSpec struct {
 	SubnetID           string
 	NsgID              string
 	BootVolumeSize     int64
+	Preemptible        bool
 	UserData           string
 	ControllerID       string
 	Ocpus              float32
@@ -141,6 +143,7 @@ type RunnerSpec struct {
 }
 
 func (r *RunnerSpec) MergeExtraSpecs(extraSpecs *extraSpecs) {
+	r.Preemptible = extraSpecs.Preemptible
 	r.Ocpus = defaultOcpusAllocation
 	if extraSpecs.Ocpus > 0 {
 		r.Ocpus = extraSpecs.Ocpus
