@@ -19,6 +19,31 @@ go build .
 
 Copy the binary on the same system where garm is running, and [point to it in the config](https://github.com/cloudbase/garm/blob/main/doc/providers.md#the-external-provider).
 
+### Build the Linux ARM64 controller image
+
+Run `./scripts/build-controller.sh` in a full clone with Docker Buildx and ARM64 execution support.
+The script builds `garm-oci:local` with GARM v0.2.2 and the provider commit pinned in the script.
+It excludes local provider changes and tests the controller, CLI, and provider without OCI credentials.
+
+Mount the controller config at `/etc/garm/config.toml`. Give UID and GID 65532 write access to
+`/tmp` and the SQLite directory. Add the following provider to the controller config.
+
+```toml
+[[provider]]
+name = "oci"
+provider_type = "external"
+[provider.external]
+interface_version = "v0.1.0"
+provider_executable = "/opt/garm/providers.d/garm-provider-oci"
+config_file = "/etc/garm/oci.toml"
+```
+
+Mount the provider config and its key separately. Set the runner architecture on the pool.
+For Linux AMD64 guests, use `--os-type linux --os-arch amd64`.
+
+To publish, run **Release ARM64 controller** manually on `main`.
+Use the GHCR digest in the job summary to pin the image. Drain active runners before replacing the controller.
+
 ## Configure
 
 The config file for this external provider is a simple toml used to configure the OCI credentials it needs to spin up virtual machines.

@@ -1,0 +1,16 @@
+FROM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS provider
+WORKDIR /src
+COPY . .
+RUN CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags="-s -w" -o /bin/garm-provider-oci .
+
+FROM ghcr.io/cloudbase/garm:v0.2.2@sha256:43fe97d8984d47e8484f206407036f812b43962996e28f4b8a0fb21c9128db31 AS garm
+
+FROM scratch
+COPY --from=garm /bin/garm /bin/garm-cli /bin/
+COPY --from=garm /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=provider /bin/garm-provider-oci /opt/garm/providers.d/garm-provider-oci
+USER 65532:65532
+WORKDIR /tmp
+ENV HOME=/tmp
+ENTRYPOINT ["/bin/garm"]
+CMD ["--config", "/etc/garm/config.toml"]
