@@ -432,3 +432,14 @@ func TestMergeExtraSpecs(t *testing.T) {
 		})
 	}
 }
+
+func TestPreemptibleRequiresBoolean(t *testing.T) {
+	for _, value := range []string{`"true"`, "1", "null"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := newExtraSpecsFromBootstrapData(params.BootstrapInstance{
+				ExtraSpecs: json.RawMessage(`{"preemptible":` + value + `}`),
+			})
+			require.ErrorContains(t, err, "preemptible: Invalid type. Expected: boolean")
+		})
+	}
+}
