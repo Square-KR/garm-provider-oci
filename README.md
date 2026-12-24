@@ -55,17 +55,19 @@ garm-cli pool create \
 
 This will create a new Windows runner pool for the repo with ID `26ae13a1-13e9-47ec-92c9-1526084684cf` on OCI, using the image specified by its OCID `ocid1.image.oc1.iad.aaaaaaaamf7b6c6kvz2itjyflse6ibax2dgmqts2jlahl2zl3mbxlakv4h5a` corresponding to **Windows-Server-2022-Standard-Edition-VM-2024.01.09-0** for the region **US-ASHBURN-1**.
 
-Here is an example for a Linux pool that uses the image specified by its image name:
+For a Linux pool, set `GARM_ORG_ID` to your GARM organization ID and `OCI_IMAGE_ID` to an amd64 image OCID compatible with both E6 and E5. Run this command from the repository root.
 
 ```bash
 garm-cli pool create \
     --os-type linux \
     --os-arch amd64 \
     --enabled=true \
-    --flavor VM.Standard.E4.Flex \
-    --image ocid1.image.oc1.iad.aaaaaaaah4rpzimrmnqfaxcm2xe3hdtegn4ukqje66rgouxakhvkaxer24oa \
+    --flavor VM.Standard.E6.Flex \
+    --extra-specs-file examples/e6-e5.json \
+    --image "${OCI_IMAGE_ID:?Set OCI_IMAGE_ID}" \
     --min-idle-runners 0 \
-    --repo 26ae13a1-13e9-47ec-92c9-1526084684cf \
+    --max-runners 2 \
+    --org "${GARM_ORG_ID:?Set GARM_ORG_ID}" \
     --tags oci,linux \
     --provider-name oci
 ```
@@ -86,19 +88,15 @@ OCI can reclaim a [preemptible instance](https://docs.oracle.com/en-us/iaas/Cont
 
 ### Try a second shape when a host is unavailable
 
-For an `amd64` pool with primary flavor `VM.Standard.E5.Flex`, set these pool parameters. Choose an image and CPU, memory and disk settings that work on both shapes.
+The Linux example uses `VM.Standard.E6.Flex` as the pool flavor and [examples/e6-e5.json](examples/e6-e5.json) for the second shape. Both use 2 OCPUs, 12 GB of memory and a 50 GB boot volume.
 
-```json
-{
-    "preemptible": true,
-    "fallback_shape": "VM.Standard.E4.Flex",
-    "ocpus": 2,
-    "memory_in_gbs": 12,
-    "boot_volume_size": 50
-}
-```
+| Attempt | Shape | Capacity |
+| --- | --- | --- |
+| 1 | `VM.Standard.E6.Flex` | Preemptible |
+| 2 | `VM.Standard.E5.Flex` | Preemptible |
+| 3 | `VM.Standard.E6.Flex` | On-demand, only when explicitly enabled |
 
-The provider tries E5 preemptible first, then E4 preemptible. Only an OCI HTTP 500 `InternalError` with the message `Out of host capacity` (with or without a final period) advances the sequence. Timeouts, permission errors and other failures stop it. To reverse the order, swap the pool flavor and the fallback shape. Both must be distinct AMD Standard Flex shapes from E3 through E6. ARM pools can use a single preemptible shape.
+Only an OCI HTTP 500 `InternalError` with the message `Out of host capacity` (with or without a final period) advances the sequence. Timeouts, permission errors and other failures stop it. To reverse the order, swap the pool flavor and the fallback shape. Both must be distinct AMD Standard Flex shapes from E3 through E6. ARM pools can use a single preemptible shape.
 
 Before starting the sequence, the provider lists instances in the compartment. It reuses a provisioning, starting or running VM with matching controller, pool, runner name and OS tags. An ambiguous match or a lookup error stops the launch. Allow the provider to list instances and use unique runner names. This check depends on OCI list visibility. Keep one controller responsible for each runner.
 

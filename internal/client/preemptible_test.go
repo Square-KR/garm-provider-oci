@@ -24,7 +24,7 @@ import (
 func testBootstrap(extra string) params.BootstrapInstance {
 	return params.BootstrapInstance{
 		Name:   "runner",
-		Flavor: "VM.Standard.E5.Flex",
+		Flavor: "VM.Standard.E6.Flex",
 		Image:  "image",
 		OSType: params.Linux,
 		OSArch: params.Amd64,
@@ -99,10 +99,10 @@ func TestInvalidFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name, extra string
 	}{
-		{"same shape", `{"preemptible":true,"fallback_shape":"VM.Standard.E5.Flex"}`},
+		{"same shape", `{"preemptible":true,"fallback_shape":"VM.Standard.E6.Flex"}`},
 		{"cross architecture", `{"preemptible":true,"fallback_shape":"VM.Standard.A1.Flex"}`},
 		{"unknown shape", `{"preemptible":true,"fallback_shape":"invalid"}`},
-		{"on demand pool", `{"fallback_shape":"VM.Standard.E4.Flex"}`},
+		{"on demand pool", `{"fallback_shape":"VM.Standard.E5.Flex"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := spec.GetRunnerSpecFromBootstrapParams(&config.Config{}, testBootstrap(tc.extra), "controller")
@@ -136,7 +136,9 @@ private_key_path = "key"
 `
 	const enabled = "allow_on_demand = true"
 	const disabled = "allow_on_demand = false"
-	const both = `{"preemptible":true,"fallback_shape":"VM.Standard.E4.Flex"}`
+	example, err := os.ReadFile(filepath.Join("..", "..", "examples", "e6-e5.json"))
+	require.NoError(t, err)
+	both := string(example)
 	full := launchError{500, "InternalError", "Out of host capacity."}
 	for _, tc := range []struct {
 		name, policy, extra string
@@ -190,7 +192,7 @@ private_key_path = "key"
 					continue
 				}
 				req := call.Arguments.Get(1).(core.LaunchInstanceRequest)
-				require.Equal(t, []string{data.Flavor, "VM.Standard.E4.Flex", data.Flavor}[i], *req.Shape)
+				require.Equal(t, []string{"VM.Standard.E6.Flex", "VM.Standard.E5.Flex", "VM.Standard.E6.Flex"}[i], *req.Shape)
 				require.Equal(t, runner.Preemptible && i < 2, req.PreemptibleInstanceConfig != nil)
 				require.Equal(t, data.Image, *req.SourceDetails.(core.InstanceSourceViaImageDetails).ImageId)
 				if runner.Preemptible {
@@ -206,7 +208,7 @@ private_key_path = "key"
 
 func TestFallbackRecoversLostLaunchResponse(t *testing.T) {
 	cfg := &config.Config{CompartmentId: "compartment", AllowOnDemand: common.Bool(true)}
-	data := testBootstrap(`{"preemptible":true,"fallback_shape":"VM.Standard.E4.Flex"}`)
+	data := testBootstrap(`{"preemptible":true,"fallback_shape":"VM.Standard.E5.Flex"}`)
 	data.PoolID = "pool"
 	runner, err := spec.GetRunnerSpecFromBootstrapParams(cfg, data, "controller")
 	require.NoError(t, err)
@@ -238,7 +240,7 @@ func TestFallbackStopsOnLookupError(t *testing.T) {
 	compute := new(MockComputeClient)
 	cli := &OciCli{cfg: &config.Config{}, computeClient: compute}
 	compute.On("ListInstances", t.Context(), mock.Anything).Return(core.ListInstancesResponse{}, context.DeadlineExceeded).Once()
-	_, err := cli.CreateInstance(t.Context(), &spec.RunnerSpec{Preemptible: true, FallbackShape: "VM.Standard.E4.Flex", AllowOnDemandFallback: true})
+	_, err := cli.CreateInstance(t.Context(), &spec.RunnerSpec{Preemptible: true, FallbackShape: "VM.Standard.E5.Flex", AllowOnDemandFallback: true})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	compute.AssertNumberOfCalls(t, "LaunchInstance", 0)
 }

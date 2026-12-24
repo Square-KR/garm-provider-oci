@@ -1,0 +1,7 @@
+{
+    "preemptible": true,
+    "fallback_shape": "VM.Standard.E5.Flex",
+    "ocpus": 2,
+    "memory_in_gbs": 12,
+    "boot_volume_size": 50
+}
